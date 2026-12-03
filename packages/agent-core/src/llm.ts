@@ -5,6 +5,9 @@
 //   openrouter/<vendor>/<model>       hundreds of models via OpenRouter
 //   groq/… together/… deepseek/… mistral/… xai/… fireworks/…
 //   ollama/<model>  lmstudio/<model>  local open models, no key
+//   llamacpp/<model>                  llama.cpp's llama-server (the model name is optional: it serves one)
+//                                     Local servers on another computer (e.g. over an SSH tunnel):
+//                                     MOMO_LOCAL_BASE_URL (or OLLAMA_HOST for Ollama)
 //   custom/<model>                    any OpenAI-compatible server
 //                                     (MOMO_MODEL_BASE_URL, MOMO_MODEL_API_KEY)
 // Non-Anthropic providers use OpenAI-style chat completions with tools.
@@ -35,20 +38,55 @@ export const PROVIDERS: Record<string, Provider> = {
   fireworks: { baseUrl: "https://api.fireworks.ai/inference/v1", keyEnv: "FIREWORKS_API_KEY" },
   ollama: { baseUrl: "http://127.0.0.1:11434/v1" },
   lmstudio: { baseUrl: "http://127.0.0.1:1234/v1" },
+  llamacpp: { baseUrl: "http://127.0.0.1:8080/v1" },
 };
+
+/** Model servers that run on the owner's own computers: no key, often slow, sometimes reached through a tunnel. */
+export const LOCAL_PROVIDERS = new Set(["ollama", "lmstudio", "llamacpp"]);
+
+/** OLLAMA_HOST as Ollama itself takes it ("host:port", "http://host:port" or ":port") -> a /v1 base URL. */
+function ollamaHostUrl(host: string): string {
+  let h = host.trim().replace(/\/$/, "");
+  if (h.startsWith(":")) h = `127.0.0.1${h}`;
+  if (!/^https?:\/\//.test(h)) h = `http://${h}`;
+  if (!/:\d+$/.test(new URL(h).host)) h = `${h}:11434`;
+  return `${h}/v1`;
+}
+
+/**
+ * Where a local provider's server is. MOMO_LOCAL_BASE_URL moves only the local model (so a cloud
+ * MOMO_FRONTIER_MODEL still goes to its own provider); MOMO_MODEL_BASE_URL, as before, moves any provider.
+ */
+function localBaseUrl(provider: string, env: NodeJS.ProcessEnv): string | undefined {
+  if (env.MOMO_LOCAL_BASE_URL) return env.MOMO_LOCAL_BASE_URL;
+  if (provider === "ollama" && env.OLLAMA_HOST && !/^(0\.0\.0\.0)?(:\d+)?$/.test(env.OLLAMA_HOST.trim())) return ollamaHostUrl(env.OLLAMA_HOST);
+  return undefined;
+}
+
+/** How long one model request may take: a big model on a processor (no graphics card) reads a long errand slowly. */
+export function requestTimeoutMs(provider: string, env: NodeJS.ProcessEnv = process.env): number {
+  const secs = Number(env.MOMO_LOCAL_TIMEOUT);
+  if (LOCAL_PROVIDERS.has(provider)) return (secs > 0 ? secs : 900) * 1000;
+  return 180_000;
+}
 
 export interface ModelSpec {
   provider: string;
   model: string;
   baseUrl?: string;
   apiKey?: string;
+  /** Per-request timeout; local servers get longer (see requestTimeoutMs). */
+  timeoutMs?: number;
 }
 
 export function parseModelSpec(spec: string, env: NodeJS.ProcessEnv = process.env): ModelSpec {
   const slash = spec.indexOf("/");
+  if (/^llamacpp$/i.test(spec.trim())) return parseModelSpec("llamacpp/default", env);
   if (slash < 1) throw new Error(`model must look like "provider/model", got "${spec}"`);
   const provider = spec.slice(0, slash).toLowerCase();
   let model = spec.slice(slash + 1).trim();
+  // llama-server serves the one model it was started with, whatever the request calls it.
+  if (provider === "llamacpp" && (!model || model === "auto")) model = "default";
   // "groq/groq/llama-…" happens when the provider is typed into the model name too; forgive it.
   if (model.toLowerCase().startsWith(`${provider}/`)) model = model.slice(provider.length + 1);
   if (provider === "anthropic") return { provider, model };
@@ -58,7 +96,11 @@ export function parseModelSpec(spec: string, env: NodeJS.ProcessEnv = process.en
   }
   const p = PROVIDERS[provider];
   if (!p) throw new Error(`unknown provider "${provider}" (known: anthropic, custom, ${Object.keys(PROVIDERS).join(", ")})`);
-  return { provider, model, baseUrl: env.MOMO_MODEL_BASE_URL ?? p.baseUrl, apiKey: p.keyEnv ? env[p.keyEnv] : undefined };
+  const local = LOCAL_PROVIDERS.has(provider);
+  const baseUrl = (local ? localBaseUrl(provider, env) : undefined) ?? env.MOMO_MODEL_BASE_URL ?? p.baseUrl;
+  // A local server behind a proxy may want a key; nothing else does.
+  const apiKey = p.keyEnv ? env[p.keyEnv] : local ? env.MOMO_LOCAL_API_KEY : undefined;
+  return { provider, model, baseUrl, apiKey, ...(local && { timeoutMs: requestTimeoutMs(provider, env) }) };
 }
 
 export function createPlanner(spec: string, env = process.env, fetchImpl: typeof fetch = fetch): Planner {
@@ -83,7 +125,7 @@ export function isSmallModel(spec: string): boolean {
   const s = spec.toLowerCase();
   const size = /(?:^|[^a-z0-9.])(\d+(?:\.\d+)?)b(?![a-z0-9])/.exec(s.slice(s.indexOf("/") + 1));
   if (size) return Number(size[1]) <= 9;
-  return /^(ollama|lmstudio)\//.test(s);
+  return /^(ollama|lmstudio|llamacpp)(\/|$)/.test(s);
 }
 
 export function createAnswerer(spec: string, env = process.env, fetchImpl: typeof fetch = fetch): Answerer {
@@ -170,26 +212,49 @@ export class RequestTooLarge extends Error {
   }
 }
 
+/** A server that can't take pictures (or another kind of input) says so in its error. */
+const UNSUPPORTED_INPUT = /content must be a string|image input is not supported|mmproj|does not support (images|vision)|multimodal|multi-modal/i;
+
 /** Rate limits and overloads are routine (especially on free tiers): retry with backoff. */
 const RETRY_STATUS = new Set([408, 429, 500, 502, 503, 504]);
 const RETRIES = 5;
 
 async function chat(s: ModelSpec, fetchImpl: typeof fetch, body: Record<string, unknown>, sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))) {
   let res: Response;
+  let early: string | undefined;
+  const base = s.baseUrl!.replace(/\/$/, "");
   for (let attempt = 0; ; attempt++) {
-    res = await fetchImpl(`${s.baseUrl!.replace(/\/$/, "")}/chat/completions`, {
-      method: "POST",
-      headers: { "content-type": "application/json", ...(s.apiKey && { authorization: `Bearer ${s.apiKey}` }) },
-      body: JSON.stringify({ model: s.model, ...body }),
-      signal: AbortSignal.timeout(180_000),
-    });
+    try {
+      res = await fetchImpl(`${base}/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...(s.apiKey && { authorization: `Bearer ${s.apiKey}` }) },
+        body: JSON.stringify({ model: s.model, ...body }),
+        signal: AbortSignal.timeout(s.timeoutMs ?? 180_000),
+      });
+    } catch (e) {
+      const why = String((e as Error).cause ?? e);
+      if (LOCAL_PROVIDERS.has(s.provider) && /ECONNREFUSED|ECONNRESET|fetch failed|other side closed/i.test(why)) {
+        throw new Error(`Can't reach the ${s.provider} model server at ${base}. Is it running, and if it's on another computer, is the SSH tunnel up?`);
+      }
+      if ((e as Error).name === "TimeoutError") throw new Error(`${s.provider}: no answer within ${Math.round((s.timeoutMs ?? 180_000) / 1000)}s${LOCAL_PROVIDERS.has(s.provider) ? " (a slow local model: MOMO_LOCAL_TIMEOUT gives it longer)" : ""}`);
+      throw e;
+    }
     if (res.ok || !RETRY_STATUS.has(res.status) || attempt >= RETRIES) break;
+    // llama-server says "image input is not supported" with a 500: that's not worth retrying.
+    if (res.status === 500) {
+      early = await res.text();
+      if (UNSUPPORTED_INPUT.test(early)) break;
+      early = undefined;
+      const after = Math.min(2 ** attempt * 2000, 30_000) * (0.75 + Math.random() / 2);
+      await sleep(after);
+      continue;
+    }
     const after = Number(res.headers.get("retry-after"));
     await res.body?.cancel();
     await sleep(after > 0 ? Math.min(after, 60) * 1000 : Math.min(2 ** attempt * 2000, 30_000) * (0.75 + Math.random() / 2));
   }
   if (!res.ok) {
-    const raw = await res.text();
+    const raw = early ?? (await res.text());
     // The website's shared AI after the free week: its message (with the link to pay) is what the person reads.
     if (res.status === 402) {
       const said = (() => { try { return (JSON.parse(raw) as { message?: string }).message; } catch { return undefined; } })();
@@ -239,7 +304,9 @@ export class OpenAICompatiblePlanner implements Planner {
       return await ask();
     } catch (e) {
       // A text-only model rejects the screenshot message. Carry on without pictures instead of failing the errand.
-      if (!this.images || !/\b400\b/.test((e as Error).message) || !/content must be a string|image|vision|multimodal|multi-modal/i.test((e as Error).message)) throw e;
+      const m = (e as Error).message;
+      if (!this.images || !/\b(400|500)\b/.test(m) || !(UNSUPPORTED_INPUT.test(m) || /\b400\b.*image/i.test(m))) throw e;
+      console.log(`${this.s.provider}: this model can't see images; carrying on with text only`);
       this.images = false;
       return await ask();
     }
@@ -369,10 +436,10 @@ async function ollamaChat(s: ModelSpec, o: LocalOptions, fetchImpl: typeof fetch
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ model: s.model, stream: false, keep_alive: o.keepAlive, options: { num_ctx: o.context }, ...body }),
       // A small model on an ordinary computer can take a while on a long page.
-      signal: AbortSignal.timeout(600_000),
+      signal: AbortSignal.timeout(s.timeoutMs ?? 900_000),
     });
   } catch (e) {
-    if (/ECONNREFUSED|fetch failed/i.test(String((e as Error).cause ?? e))) throw new Error(`Ollama isn't running at ${base}. Start the Ollama app (or run: ollama serve).`);
+    if (/ECONNREFUSED|fetch failed/i.test(String((e as Error).cause ?? e))) throw new Error(/\/\/(127\.0\.0\.1|localhost):11434$/.test(base) ? `Ollama isn't running at ${base}. Start the Ollama app (or run: ollama serve).` : `Can't reach Ollama at ${base}. Is it running there, and if it's on another computer, is the SSH tunnel up?`);
     throw e;
   }
   if (!res.ok) {

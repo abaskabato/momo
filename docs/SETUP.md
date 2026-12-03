@@ -173,6 +173,29 @@ What Momo does for a local model:
   page only, and old steps dropped in batches so Ollama can reuse what it already read.
 - Runs a tool call the model wrote out as text (small Qwen models sometimes do this) instead of stopping.
 
+### A model on another computer (SSH tunnel)
+
+The model doesn't have to run on the computer Momo runs on. A desktop with more memory or a graphics card can
+serve it, reached through an SSH tunnel so nothing is opened up on the network:
+
+    ssh -N -o ServerAliveInterval=30 -o ExitOnForwardFailure=yes -L 18080:localhost:8080 you@that-pc
+
+Then, in `momo.env`, for llama.cpp's `llama-server` (start it with `--jinja` so tool calls work):
+
+    MOMO_MODEL=llamacpp
+    MOMO_LOCAL_BASE_URL=http://127.0.0.1:18080/v1
+
+or for Ollama on that computer (tunnel to its port 11434): `MOMO_MODEL=ollama/<model>` and
+`MOMO_LOCAL_BASE_URL=http://127.0.0.1:<port>/v1` (`OLLAMA_HOST=127.0.0.1:<port>` works too). Name the Ollama
+model yourself: `ollama/auto` sizes the model for the computer Momo runs on, not the one serving it. LM Studio
+(`lmstudio/<model>`) works the same way.
+
+`MOMO_LOCAL_BASE_URL` moves only the local model, so a `MOMO_FRONTIER_MODEL` (below) still goes to its own
+provider. A model on a processor without a graphics card reads a long errand slowly, so a local step may take
+up to 15 minutes before Momo gives up on it (`MOMO_LOCAL_TIMEOUT`, in seconds). A text-only model (most
+llama-server setups without `--mmproj`) is detected on the first screenshot, and the errand carries on reading
+pages as text. If the tunnel is down, Momo's reply says so.
+
 A 4B model can do simple errands but gets lost on long or unusual ones. For those, add a frontier model:
 
     MOMO_FRONTIER_MODEL=anthropic/claude-opus-5-5

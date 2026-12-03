@@ -127,8 +127,9 @@ what's measured, and what isn't.
   sees handles only.
 - **Models**: any. `MOMO_MODEL=provider/model`: `anthropic/…`, `openai/…`,
   `gemini/…`, `openrouter/<vendor>/<model>`, `groq/…`, `together/…`,
-  `deepseek/…`, `mistral/…`, `xai/…`, `fireworks/…`, local `ollama/…` or
-  `lmstudio/…`, or `custom/…` for any OpenAI-compatible server
+  `deepseek/…`, `mistral/…`, `xai/…`, `fireworks/…`, local `ollama/…`,
+  `lmstudio/…` or `llamacpp` (also on another computer, through an SSH tunnel:
+  `MOMO_LOCAL_BASE_URL`), or `custom/…` for any OpenAI-compatible server
   (`MOMO_MODEL_BASE_URL`, `MOMO_MODEL_API_KEY`). `MOMO_ANSWER_MODEL` can pick
   a cheaper model for plain questions. Rate limits and overloads are retried.
   Small and local models get a lighter loop; with `MOMO_FRONTIER_MODEL` set, a

@@ -134,6 +134,49 @@ test("model specs: any provider/model", async () => {
   assert.throws(() => parseModelSpec("acme/x", {}), /unknown provider/);
 });
 
+test("model specs: a local server on another computer (SSH tunnel)", async () => {
+  const { parseModelSpec, isSmallModel, requestTimeoutMs } = await import("../src/index.ts");
+  assert.equal(parseModelSpec("llamacpp", {}).baseUrl, "http://127.0.0.1:8080/v1");
+  assert.equal(parseModelSpec("llamacpp/auto", {}).model, "default");
+  const tunnel = { MOMO_LOCAL_BASE_URL: "http://127.0.0.1:18080/v1", OPENAI_API_KEY: "k" };
+  assert.equal(parseModelSpec("llamacpp/qwen", tunnel).baseUrl, "http://127.0.0.1:18080/v1");
+  // Only the local model moves: a cloud frontier model keeps its own provider.
+  assert.equal(parseModelSpec("openai/gpt-5", tunnel).baseUrl, "https://api.openai.com/v1");
+  assert.equal(parseModelSpec("ollama/qwen3:8b", { OLLAMA_HOST: "127.0.0.1:21434" }).baseUrl, "http://127.0.0.1:21434/v1");
+  assert.equal(parseModelSpec("ollama/qwen3:8b", { OLLAMA_HOST: "http://hp.lan" }).baseUrl, "http://hp.lan:11434/v1");
+  assert.equal(parseModelSpec("ollama/qwen3:8b", { OLLAMA_HOST: "0.0.0.0" }).baseUrl, "http://127.0.0.1:11434/v1", "a bind address isn't where to connect");
+  assert.equal(isSmallModel("llamacpp/default"), true);
+  assert.equal(isSmallModel("llamacpp"), true, "the bare name, as MOMO_MODEL=llamacpp passes it");
+  assert.equal(requestTimeoutMs("llamacpp", {}), 900_000);
+  assert.equal(requestTimeoutMs("llamacpp", { MOMO_LOCAL_TIMEOUT: "60" }), 60_000);
+  assert.equal(requestTimeoutMs("openai", { MOMO_LOCAL_TIMEOUT: "60" }), 180_000);
+});
+
+test("a text-only llama-server: the screenshot's 500 isn't retried, and the errand carries on without pictures", async () => {
+  const { OpenAICompatiblePlanner } = await import("../src/index.ts");
+  const bodies: string[] = [];
+  const fetchImpl = (async (_u: string, init: { body: string }) => {
+    bodies.push(init.body);
+    if (init.body.includes("image_url")) return Response.json({ error: { code: 500, message: "image input is not supported - hint: if this is unexpected, you may need to provide the mmproj" } }, { status: 500 });
+    return Response.json({ choices: [{ message: { role: "assistant", content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "finish", arguments: "{}" } }] } }] });
+  }) as unknown as typeof fetch;
+  const planner = new OpenAICompatiblePlanner({ provider: "llamacpp", model: "default", baseUrl: "http://127.0.0.1:18080/v1" }, fetchImpl);
+  const history = [
+    { role: "user" as const, content: [{ type: "text" as const, text: "go" }] },
+    { role: "assistant" as const, content: [{ type: "tool_use" as const, id: "s1", name: "screenshot", input: {} }] },
+    { role: "user" as const, content: [{ type: "tool_result" as const, tool_use_id: "s1", content: [{ type: "image" as const, source: { type: "base64" as const, media_type: "image/png", data: "AAAA" } }] }] },
+  ];
+  const blocks = await planner.next("sys", history as never, [{ name: "finish", description: "done", input_schema: { type: "object", properties: {} } }]);
+  assert.equal(bodies.length, 2, "one refused, one without the picture: no retries");
+  assert.equal((blocks[0] as { name: string }).name, "finish");
+});
+
+test("an unreachable local server says to check the tunnel", async () => {
+  const { OpenAICompatibleAnswerer } = await import("../src/index.ts");
+  const down = (async () => { throw new TypeError("fetch failed", { cause: new Error("connect ECONNREFUSED 127.0.0.1:18080") }); }) as unknown as typeof fetch;
+  await assert.rejects(new OpenAICompatibleAnswerer({ provider: "llamacpp", model: "default", baseUrl: "http://127.0.0.1:18080/v1" }, down).answer("hi", ""), /SSH tunnel/);
+});
+
 test("email codes and links are found in real-looking emails", async () => {
   const { guessCode, extractLinks } = await import("../src/inbox.ts");
   assert.equal(guessCode({ subject: "Your code", text: "Order #48213 total $18. Your verification code is 731942." }), "731942");
