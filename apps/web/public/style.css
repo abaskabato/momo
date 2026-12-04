@@ -137,6 +137,8 @@ input, select {
 }
 input::placeholder { color: #b5b8b7; }
 input:focus, select:focus { border-bottom-color: var(--fg); }
+/* The open list is drawn by the system: give it solid colours, or Chrome on Linux and Windows can show it blank. */
+select option { background-color: var(--bg); color: var(--fg); }
 select { background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='%231f2322' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") no-repeat right center; padding-right: 28px; }
 
 /* Actions are words. The main one carries a soft smear, like a highlighter. */

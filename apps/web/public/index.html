@@ -49,6 +49,11 @@
           <label for="model">Model</label>
           <input id="model" list="models" autocomplete="off" spellcheck="false">
           <datalist id="models"></datalist>
+          <div id="server-row" hidden>
+            <label for="server">Server address</label>
+            <input id="server" autocomplete="off" spellcheck="false">
+            <p class="note">Where the model answers. On another computer, use an SSH tunnel's local end, e.g. http://127.0.0.1:18080/v1.</p>
+          </div>
           <button id="check-model" class="quiet" type="button">Check the key</button>
         </details>
       </section>

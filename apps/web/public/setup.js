@@ -15,7 +15,8 @@ const PROVIDERS = [
     check: (k) => fetch("https://openrouter.ai/api/v1/key", { headers: { authorization: `Bearer ${k}` } }) },
   { id: "groq", label: "Groq", keyEnv: "GROQ_API_KEY", model: "openai/gpt-oss-120b", keyUrl: "https://console.groq.com/keys",
     check: (k) => fetch("https://api.groq.com/openai/v1/models", { headers: { authorization: `Bearer ${k}` } }) },
-  { id: "ollama", label: "Ollama (a model on this computer, no key)", model: "auto" }, // auto: Momo picks a Gemma 4 size for the computer and downloads it,
+  { id: "ollama", label: "Ollama (a model on this computer, no key)", model: "auto", url: "http://127.0.0.1:11434/v1" },
+  { id: "llamacpp", label: "llama.cpp server (llama-server, no key)", model: "default", url: "http://127.0.0.1:8080/v1" }, // serves one model, whatever it's called // auto: Momo picks a Gemma 4 size for the computer and downloads it,
 ];
 
 const $ = (id) => document.getElementById(id);
@@ -50,6 +51,9 @@ const current = () => PROVIDERS.find((p) => p.id === provider.value);
 function showProvider() {
   const p = current();
   $("key-row").hidden = !p.keyEnv;
+  $("server-row").hidden = !p.url;
+  $("server").value = p.url || "";
+  $("server").placeholder = p.url || "";
   $("model").value = p.model;
   $("model").placeholder = p.model || "the model's name, from the provider's docs";
   $("key-help").textContent = "";
@@ -186,6 +190,12 @@ async function settings() {
     }
     lines.push(`MOMO_MODEL=${p.id}/${model}`);
     if (p.keyEnv) lines.push(`${p.keyEnv}=${key}`);
+    // A local model server somewhere other than its usual address (another port, or an SSH tunnel's end).
+    const server = $("server").value.trim();
+    if (p.url && server && server !== p.url) {
+      if (!/^https?:\/\/[^\s]+$/.test(server)) throw new Error("The server address should look like http://127.0.0.1:8080/v1");
+      lines.push(`MOMO_LOCAL_BASE_URL=${server}`);
+    }
   }
   if (config.bot || config.imessage) {
     if (!relay?.pair) throw new Error("This site isn't answering right now. Try again in a minute.");
