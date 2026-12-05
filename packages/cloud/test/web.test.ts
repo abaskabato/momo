@@ -238,18 +238,21 @@ test("in a real browser, bare site: the page asks for a key and a bot, and makes
     await page.click("#download");
     await page.getByText("Paste your AI key first.").waitFor();
     assert.equal(await page.evaluate(() => document.activeElement?.id), "key");
+    // Pasting is enough: the company is read from the key, and the key is checked with it.
     await page.fill("#key", "AIza-test-key");
+    await page.getByText("Your Google Gemini key works.").waitFor();
+    assert.ok(await page.isHidden("#provider"), "no company to choose: the key says");
     // A model name the key doesn't have is caught here, not after installing.
     assert.ok(await page.isHidden("#model"), "the model box is tucked away until someone wants it");
-    await page.click("text=Use a different AI");
+    await page.click("#model-more summary");
     await page.fill("#model", "gpt");
-    await page.click("#check-model");
+    await page.press("#model", "Tab");
     await page.getByText('it has no model called "gpt". Try one of: gemini-flash-latest').waitFor();
     await page.click("#download");
     await page.getByText('That key has no model called "gpt"').waitFor();
     await page.fill("#model", "gemini-flash-latest");
-    await page.click("#check-model");
-    await page.getByText("The key works.").waitFor();
+    await page.press("#model", "Tab");
+    await page.getByText("Your Google Gemini key works.").waitFor();
     // Pasting the token is enough: it is checked when the box is left.
     await page.fill("#bot", "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
     await page.press("#bot", "Tab");
@@ -302,6 +305,37 @@ test("in a real browser, bare site: the page asks for a key and a bot, and makes
   });
 });
 
+
+test("in a real browser: a model on another computer through an SSH tunnel, and a key the page can't place", { timeout: 60_000 }, async () => {
+  await withSite(createRelay(memoryStore()), async (base, browser) => {
+    const page = await browser.newPage();
+    await page.route("https://api.telegram.org/**", (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, result: { username: "ana_momo_bot" } }) }));
+    await page.route("https://api.groq.com/**", (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ data: [{ id: "openai/gpt-oss-120b" }] }) }));
+    await page.goto(base);
+    await page.waitForSelector("#key", { state: "visible" });
+    // A key whose shape says nothing: the page asks which company, and won't guess.
+    await page.fill("#key", "mystery-key-123");
+    await page.getByText("Which company is this key from?").waitFor();
+    assert.ok(await page.isVisible("#provider"));
+    await page.selectOption("#provider", "groq");
+    await page.getByText("Your Groq key works.").waitFor();
+    // Switching to a local model: no key, and llama.cpp on another computer gets the tunnel's end.
+    await page.click("[data-ai=local]");
+    assert.ok(await page.isHidden("#key"));
+    await page.click("[data-local=llamacpp]");
+    assert.equal(await page.inputValue("#server"), "http://127.0.0.1:8080/v1");
+    await page.click("#server-more summary");
+    await page.waitForFunction(() => (document.getElementById("server") as HTMLInputElement).value === "http://127.0.0.1:18080/v1");
+    assert.match(await page.textContent("#tunnel") ?? "", /ssh -N -L 18080:localhost:8080 /);
+    await page.fill("#bot", "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+    await page.click("[data-os=linux]");
+    const [download] = await Promise.all([page.waitForEvent("download"), page.click("#download")]);
+    const env = envFromInstaller(readFileSync((await download.path())!, "utf8"));
+    assert.equal(env.MOMO_MODEL, "llamacpp/default");
+    assert.equal(env.MOMO_LOCAL_BASE_URL, "http://127.0.0.1:18080/v1");
+    assert.equal(env.GROQ_API_KEY, undefined, "the key typed before switching isn't carried");
+  });
+});
 test("in a real browser, operator-configured site: no key, no bot; download, open, tap a link", { timeout: 60_000 }, async () => {
   const tg = fakeTelegram();
   const store = memoryStore();

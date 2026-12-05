@@ -4,19 +4,20 @@
 // company that issued it and written into the downloaded installer, never
 // sent to this site.
 const PROVIDERS = [
-  { id: "gemini", label: "Google Gemini (free key available)", keyEnv: "GEMINI_API_KEY", model: "gemini-flash-lite-latest", // Flash-Lite: the free tier allows Flash only 20 requests a day, one errand
+  { id: "gemini", label: "Google Gemini", detect: /^AIza/, keyEnv: "GEMINI_API_KEY", model: "gemini-flash-lite-latest", // Flash-Lite: the free tier allows Flash only 20 requests a day, one errand
     keyUrl: "https://aistudio.google.com/apikey",
     check: (k) => fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(k)}`) },
-  { id: "anthropic", label: "Anthropic Claude", keyEnv: "ANTHROPIC_API_KEY", model: "claude-opus-5-5", keyUrl: "https://console.anthropic.com/settings/keys",
+  { id: "anthropic", label: "Anthropic Claude", detect: /^sk-ant-/, keyEnv: "ANTHROPIC_API_KEY", model: "claude-opus-5-5", keyUrl: "https://console.anthropic.com/settings/keys",
     check: (k) => fetch("https://api.anthropic.com/v1/models", { headers: { "x-api-key": k, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" } }) },
-  { id: "openai", label: "OpenAI", keyEnv: "OPENAI_API_KEY", model: "gpt-4o", keyUrl: "https://platform.openai.com/api-keys",
+  { id: "openai", label: "OpenAI", detect: /^sk-(?!ant-|or-)/, keyEnv: "OPENAI_API_KEY", model: "gpt-4o", keyUrl: "https://platform.openai.com/api-keys",
     check: (k) => fetch("https://api.openai.com/v1/models", { headers: { authorization: `Bearer ${k}` } }) },
-  { id: "openrouter", label: "OpenRouter (hundreds of models)", keyEnv: "OPENROUTER_API_KEY", model: "openai/gpt-4o", keyUrl: "https://openrouter.ai/keys",
+  { id: "openrouter", label: "OpenRouter", detect: /^sk-or-/, keyEnv: "OPENROUTER_API_KEY", model: "openai/gpt-4o", keyUrl: "https://openrouter.ai/keys",
     check: (k) => fetch("https://openrouter.ai/api/v1/key", { headers: { authorization: `Bearer ${k}` } }) },
-  { id: "groq", label: "Groq", keyEnv: "GROQ_API_KEY", model: "openai/gpt-oss-120b", keyUrl: "https://console.groq.com/keys",
+  { id: "groq", label: "Groq", detect: /^gsk_/, keyEnv: "GROQ_API_KEY", model: "openai/gpt-oss-120b", keyUrl: "https://console.groq.com/keys",
     check: (k) => fetch("https://api.groq.com/openai/v1/models", { headers: { authorization: `Bearer ${k}` } }) },
-  { id: "ollama", label: "Ollama (a model on this computer, no key)", model: "auto", url: "http://127.0.0.1:11434/v1" },
-  { id: "llamacpp", label: "llama.cpp server (llama-server, no key)", model: "default", url: "http://127.0.0.1:8080/v1" }, // serves one model, whatever it's called // auto: Momo picks a Gemma 4 size for the computer and downloads it,
+  // A model on the owner's own computer (or one they reach through an SSH tunnel). No key.
+  { id: "ollama", label: "Ollama", model: "auto", url: "http://127.0.0.1:11434/v1", port: 11434, local: true },
+  { id: "llamacpp", label: "llama.cpp", model: "default", url: "http://127.0.0.1:8080/v1", port: 8080, local: true }, // serves one model, whatever it's called // auto: Momo picks a Gemma 4 size for the computer and downloads it,
 ];
 
 const $ = (id) => document.getElementById(id);
@@ -45,25 +46,61 @@ const ready = fetch("/api/config", { cache: "no-store" }).then((r) => (r.ok ? r.
 });
 
 // --- Step: the AI ---------------------------------------------------------
+// Two choices: a key (whose company is read from the key itself), or a model on the owner's own computer.
+let mode = "key";
+let localId = "ollama";
 const provider = $("provider");
-for (const p of PROVIDERS) provider.append(new Option(p.label, p.id));
-const current = () => PROVIDERS.find((p) => p.id === provider.value);
+provider.append(Object.assign(new Option("Choose…", ""), { disabled: true }));
+for (const p of PROVIDERS.filter((p) => !p.local)) provider.append(new Option(p.label, p.id));
+provider.value = "gemini";
+/** The company a key is from, by its shape (undefined when it doesn't say). */
+const detectProvider = (key) => PROVIDERS.find((p) => p.detect?.test(key));
+// Until an unrecognised key's company is chosen, the page reads as Gemini's (the default).
+const current = () => PROVIDERS.find((p) => p.id === (mode === "local" ? localId : provider.value)) ?? PROVIDERS[0];
+/** Where a server on another computer appears, through the tunnel the page suggests. */
+const TUNNEL_END = "http://127.0.0.1:18080/v1";
+
+function press(attr, value) {
+  for (const b of document.querySelectorAll(`[${attr}]`)) b.setAttribute("aria-checked", String(b.getAttribute(attr) === value));
+}
+/** The model box and its one-line summary ("Model: gemini-flash-lite-latest"). */
+function showModel() {
+  const p = current();
+  $("model-more").hidden = p.id === "llamacpp"; // it serves whatever it was started with
+  $("model-summary").textContent = `Model: ${$("model").value.trim() || p.model}${p.id === "ollama" && $("model").value.trim() === "auto" ? " (Momo picks one that fits and downloads it)" : ""}`;
+}
 function showProvider() {
   const p = current();
-  $("key-row").hidden = !p.keyEnv;
-  $("server-row").hidden = !p.url;
-  $("server").value = p.url || "";
-  $("server").placeholder = p.url || "";
-  $("model").value = p.model;
+  $("ai-key").hidden = mode !== "key";
+  $("ai-local").hidden = mode !== "local";
+  $("model").value = p.model || "";
   $("model").placeholder = p.model || "the model's name, from the provider's docs";
-  $("key-help").textContent = "";
-  if (p.keyUrl) {
-    const a = Object.assign(document.createElement("a"), { href: p.keyUrl, target: "_blank", rel: "noopener", textContent: p.id === "gemini" ? "Get a free one from Google" : "Get one here" });
-    $("key-help").append(a, document.createTextNode(p.id === "gemini" ? ". Free covers about one errand a day." : "."));
+  $("models").textContent = "";
+  if (p.local) {
+    $("server").value = $("server-more").open ? TUNNEL_END : p.url;
+    $("tunnel").textContent = `ssh -N -L 18080:localhost:${p.port} you@that-computer`;
+    $("local-help").textContent = p.id === "ollama"
+      ? "Install Ollama from ollama.com and leave it running. Momo picks a model that fits this computer and downloads it."
+      : "Start llama-server with --jinja (so it can use tools). Momo uses whichever model it serves.";
+    say($("model-status"), "No key needed. Momo checks the model when it starts.", "ok");
+  } else {
+    say($("model-status"), "");
   }
-  say($("model-status"), "");
+  showModel();
 }
-provider.addEventListener("change", showProvider);
+function pickMode(which) {
+  mode = which;
+  press("data-ai", which);
+  showProvider();
+  if (which === "key") checkKey();
+}
+for (const b of document.querySelectorAll("[data-ai]")) b.addEventListener("click", () => pickMode(b.dataset.ai));
+for (const b of document.querySelectorAll("[data-local]")) b.addEventListener("click", () => { localId = b.dataset.local; press("data-local", localId); showProvider(); });
+provider.addEventListener("change", () => { showProvider(); checkKey(); });
+$("model").addEventListener("input", showModel);
+// On another computer: the address is the tunnel's end here. Back on this one: the usual address.
+$("server-more").addEventListener("toggle", () => { $("server").value = $("server-more").open ? TUNNEL_END : current().url ?? ""; });
+$("model").addEventListener("change", () => checkKey());
 showProvider();
 
 async function checked(el, run) {
@@ -96,11 +133,25 @@ async function modelIds(r) {
   } catch { return []; }
 }
 
-async function checkModel() {
-  const p = current();
-  if (!p.check) return say($("model-status"), "Nothing to check for this one.");
+/** A pasted key: which company it's from (by its shape, or ask), then a check with that company. */
+let lastKey = "";
+async function checkKey() {
+  if (mode !== "key") return;
   const key = $("key").value.trim();
-  if (!key) return say($("model-status"), "Paste the key first.", "bad");
+  if (!key) return say($("model-status"), "");
+  if (key !== lastKey) {
+    lastKey = key;
+    const found = detectProvider(key);
+    $("key-from").hidden = !!found;
+    if (found && found.id !== provider.value) { provider.value = found.id; showProvider(); }
+    if (!found) {
+      provider.value = "";
+      showProvider();
+      return say($("model-status"), "Which company is this key from?");
+    }
+  }
+  if (!provider.value) return say($("model-status"), "Which company is this key from?");
+  const p = current();
   let ids = [];
   const ok = await checked($("model-status"), async () => {
     const r = await p.check(key);
@@ -112,14 +163,17 @@ async function checkModel() {
   list.textContent = "";
   for (const id of ids) list.append(new Option(id, id));
   const model = modelName();
-  // The usual model isn't on this key: show the model box, which is otherwise tucked away.
-  if (ids.length && !ids.includes(model)) $("model").closest("details").open = true;
-  if (ids.length && !ids.includes(model)) return say($("model-status"), `The key works, but it has no model called "${model}". Try one of: ${ids.slice(0, 6).join(", ")}`, "bad");
-  say($("model-status"), "The key works.", "ok");
+  // The usual model isn't on this key: open the model box, which is otherwise tucked away.
+  if (ids.length && !ids.includes(model)) {
+    $("model-more").open = true;
+    return say($("model-status"), `The key works, but it has no model called "${model}". Try one of: ${ids.slice(0, 6).join(", ")}`, "bad");
+  }
+  say($("model-status"), `Your ${p.label} key works.`, "ok");
 }
-$("check-model").addEventListener("click", checkModel);
 // Pasting is enough: the key is checked as soon as it's in the box.
-$("key").addEventListener("change", checkModel);
+let typing;
+$("key").addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(checkKey, 400); });
+$("key").addEventListener("change", () => { clearTimeout(typing); checkKey(); });
 
 // --- Step: the bot --------------------------------------------------------
 let botName = "";
@@ -181,6 +235,10 @@ async function settings() {
     const key = $("key").value.trim();
     const model = modelName();
     if (p.keyEnv && !key) throw new Error("Paste your AI key first.");
+    if (p.keyEnv && !detectProvider(key) && ($("key-from").hidden || !provider.value)) {
+      $("key-from").hidden = false;
+      throw new Error("Choose which company your AI key is from.");
+    }
     if (!model) throw new Error("Enter the model's name.");
     if (p.check) {
       const r = await p.check(key).catch(() => null);
@@ -283,8 +341,9 @@ $("download").addEventListener("click", async () => {
     say(st, e.message, "bad");
     // Point at the step that needs attention.
     if (!config.model || !(config.bot || config.imessage)) {
-      if (/model/i.test(e.message)) $("model").closest("details").open = true;
-      (/bot/i.test(e.message) ? $("bot") : /model/i.test(e.message) ? $("model") : $("key")).focus();
+      if (/model/i.test(e.message)) $("model-more").open = true;
+      if (/server address/i.test(e.message)) $("server-more").open = true;
+      (/bot/i.test(e.message) ? $("bot") : /server address/i.test(e.message) ? $("server") : /model/i.test(e.message) ? $("model") : $("key")).focus();
     }
   } finally {
     $("download").disabled = false;

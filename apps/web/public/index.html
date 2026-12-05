@@ -36,25 +36,40 @@
     <div class="steps" id="steps" hidden>
       <p class="yours">Your list is shorter.</p>
       <section class="step" id="s-model" hidden>
-        <h2><i class="box" aria-hidden="true"></i>Paste an AI key</h2>
-        <p class="note" id="key-help"></p>
-        <div id="key-row">
-          <input id="key" aria-label="AI key" placeholder="Paste it here" autocomplete="off" spellcheck="false">
+        <h2><i class="box" aria-hidden="true"></i>Choose the AI</h2>
+        <div class="choice" role="radiogroup" aria-label="Which AI">
+          <button type="button" role="radio" data-ai="key" aria-checked="true">I have a key</button>
+          <button type="button" role="radio" data-ai="local" aria-checked="false">A model on my computer</button>
+        </div>
+        <div id="ai-key">
+          <p class="note" id="key-help"><a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Get a free one from Google</a>, about one errand a day. Claude, OpenAI, OpenRouter and Groq keys work too.</p>
+          <input id="key" aria-label="AI key" placeholder="Paste your key here" autocomplete="off" spellcheck="false">
+          <div id="key-from" hidden>
+            <label for="provider">This key is from</label>
+            <select id="provider"></select>
+          </div>
+        </div>
+        <div id="ai-local" hidden>
+          <p class="note">No key, and nothing leaves your computers for the AI. Slower than the big AIs on long errands.</p>
+          <div class="choice small" role="radiogroup" aria-label="Which model server">
+            <button type="button" role="radio" data-local="ollama" aria-checked="true">Ollama</button>
+            <button type="button" role="radio" data-local="llamacpp" aria-checked="false">llama.cpp</button>
+          </div>
+          <p class="note" id="local-help"></p>
+          <details class="options" id="server-more">
+            <summary>It runs on another computer</summary>
+            <label for="server">Server address</label>
+            <input id="server" autocomplete="off" spellcheck="false">
+            <p class="note">Reach it through an SSH tunnel, so nothing is opened to your network. On this computer, run:</p>
+            <code class="block" id="tunnel"></code>
+          </details>
         </div>
         <p class="note" id="model-status" role="status"></p>
-        <details class="options">
-          <summary>Use a different AI</summary>
-          <label for="provider">AI provider</label>
-          <select id="provider"></select>
+        <details class="options" id="model-more">
+          <summary id="model-summary">Model</summary>
           <label for="model">Model</label>
           <input id="model" list="models" autocomplete="off" spellcheck="false">
           <datalist id="models"></datalist>
-          <div id="server-row" hidden>
-            <label for="server">Server address</label>
-            <input id="server" autocomplete="off" spellcheck="false">
-            <p class="note">Where the model answers. On another computer, use an SSH tunnel's local end, e.g. http://127.0.0.1:18080/v1.</p>
-          </div>
-          <button id="check-model" class="quiet" type="button">Check the key</button>
         </details>
       </section>
       <section class="step" id="s-bot" hidden>

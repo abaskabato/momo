@@ -173,6 +173,31 @@ main.home { padding-top: clamp(40px, 9vh, 96px); padding-bottom: 48px; }
 .steps #model-status, .steps #bot-status { min-height: 1.5em; margin-top: 6px; margin-bottom: 0; }
 .steps details.options summary { font: 400 13px/1.4 var(--serif); }
 body.home input, body.home select { font: 400 17px/1.3 var(--serif); letter-spacing: -0.01em; }
+/* One choice of two, as pills: the picked one is inked. */
+.steps .choice { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; margin-bottom: 2px; }
+.steps .choice button {
+  margin: 0;
+  padding: 9px 16px;
+  font: 500 15px/1.2 var(--serif);
+  letter-spacing: -0.01em;
+  color: var(--fg);
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  text-decoration: none;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.steps .choice button::after { content: ""; }
+.steps .choice button:hover { border-color: var(--fg); }
+.steps .choice button[aria-checked=true] { color: var(--bg); background: var(--fg); border-color: var(--fg); }
+.steps .choice button:focus-visible { outline: 2px solid var(--pen); outline-offset: 2px; }
+.steps .choice.small { margin-top: 14px; }
+.steps .choice.small button { padding: 6px 13px; font-size: 14px; }
+.steps #ai-key > *, .steps #ai-local > * { margin-left: 0; }
+.steps #ai-key > input { margin-top: 4px; }
+.steps details.options label:first-of-type { margin-top: 10px; }
+body.home code.block { display: block; width: max-content; max-width: 100%; margin-top: 8px; padding: 8px 12px; }
+body.home code { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--line); padding: 1px 5px; border-radius: 4px; word-break: break-all; }
 body.home input::placeholder { color: var(--mut); opacity: 0.6; }
 body.home label { font: 400 13px/1.4 var(--serif); }
 body.home p.note a, body.home section.step p a { text-decoration-color: var(--line); }
